@@ -21,9 +21,20 @@
 > single-threaded 9p), and gives the subprocess timeout headroom over the QEMU wall clock so
 > a timeout still powers the guest down and writes the report.
 >
-> **Result** — [full report](docs/FIELD-REPORT-v100-sxm2.md), 256k context, warm cache, 3 runs/arm:
-> decode at parity, **prefill +108%**. Stock held 135 MHz SM and never ramped; `nvidia_rs`
-> held 1290 MHz P0 / 1107 MHz HBM.
+> **Result** — [full report](docs/FIELD-REPORT-v100-sxm2.md). 251B-class MoE (`IQ3_S`, 84 GiB,
+> ~45 GiB experts streamed), 256k context, `--kv k8v4`, 4k-token prompt, warm cache, three
+> runs per arm, same machine and flags:
+>
+> | Driver | decode tok/s | prefill tok/s | clocks during the run |
+> |---|---:|---:|---|
+> | stock `580.178.04` | 21.22 / 21.22 / 21.22 | 131.6 / 131.6 / 131.6 | **SM 135 MHz**, HBM 877.5 |
+> | `nvidia_rs` (`v100_hbm_ndiv=82`) | 21.93 / 22.67 / 22.50 | **266.6 / 274.0 / 275.2** | **SM 1290 MHz**, HBM 1107 |
+>
+> Decode at parity, **prefill +108%**. The stock numbers are byte-identical across runs, and
+> that is the finding: stock leaves this workload pinned at **135 MHz SM** and never ramps,
+> while `nvidia_rs` holds P0 at 1290 MHz with HBM at 1107 — the gain is the clock hold, which
+> is why clock-bound prefill doubles and expert-streaming-bound decode does not move.
+> `v100_p0_gpc_ndiv=190` (1425 MHz) measured slightly *worse* than the `172` default.
 >
 > **Known on this host:** first start after boot is flaky (`cublasCreate` status 3, succeeds
 > on retry — `Restart=on-failure` drop-in added), clock writes must not land while a model is
