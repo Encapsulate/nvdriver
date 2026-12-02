@@ -1,9 +1,25 @@
-Rust NVIDIA driver reconstruction — implementation in progress
+Rust NVIDIA driver reconstruction
 
-This is not yet a functional GPU or CUDA driver. It implements verified host
-contracts and builds a distinct Linux diagnostic module. The full requested
-580.178.04 hardware matrix remains the target, including the legacy host-RM
-and GSP paths. No card is currently supported for GPU execution by this code.
+STATUS (2026-12-01, branch field-report/v100-sxm2-hardening)
+
+This file's narrative below is the historical diagnostic-module record and is
+kept unchanged. It is now out of date on one point: the driver does execute GPU
+work on physical hardware.
+
+  - Tesla V100-SXM2-32GB (GV100), bare metal, Ubuntu 26.04 / kernel 7.0.0-44:
+    installed, boot-persistent, running unmodified CUDA/NVML userspace
+    (nvidia-smi, cuBLAS, a 251B-class MoE engine) with 0 volatile ECC errors.
+  - Measured against stock 580.178.04 on the same card, model and flags: decode
+    at parity (21.2 vs 21.9-22.7 tok/s), prefill +108% (131.6 vs 266-276 tok/s),
+    because stock holds 135 MHz SM and never ramps while this driver holds
+    1290 MHz P0 with HBM at 1107 MHz.
+  - Known open items: flaky first start after boot, power.draw reads N/A and the
+    power limit cannot be set, and reverting to stock needs a reboot.
+  - Full environment, method, numbers and caveats: docs/FIELD-REPORT-v100-sxm2.md.
+
+The README.md at the repository root is the current overview; the sections below
+describe the implementation history and the verification boundaries of each
+component as it was built.
 
 HAL-selection audit: earlier GPU binder reports incorrectly labeled RM index0
 as monolithic. The original constructor maps legacy physical runtime3 to HAL
