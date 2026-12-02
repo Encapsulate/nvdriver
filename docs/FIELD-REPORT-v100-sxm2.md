@@ -109,6 +109,22 @@ Further narrowing (all instrumented, all negative):
   `0x00..=0x20` returns `0x56` — including `PMGR` (`0x18`), which works fine with a real
   payload. So unit presence cannot be read from that probe.
 
+Static analysis of `580.178.04` (objdump + relocations on `nv-kernel.o_binary`) shows what
+the RPCs actually need:
+
+- `_nv060702rm` (`VOLT_LOAD`) begins `cmpq $0x0,0x2120(%rdi)` and returns **`0x3d`** early when
+  that pointer is null; the real path passes `*(rm+0x2120)+0xf68` as the device to the RPC
+  sender. `_nv012207rm` (`BOARDOBJ_GRP_CMD`) has the same null test and returns **`0x40`**.
+  `rm+0x2120` is the VOLT device object, so both RPCs need it to exist first.
+- The RPC body is confirmed correct: `_nv060702rm` zeroes `0x14` then `0x10` bytes, writes
+  `0x0e00` (unit `0x0e` at `+1`) and `movb $0x3,0x2` (func 3), then sends exactly **`0x10`**
+  bytes — so the bare builder in this tree matches, and the `0x14` experiment was redundant.
+- That object is built by a construct chain dispatched through an ops table (no direct call):
+  `_nv060807rm` → `_nv060808rm` → `_nv060704rm` / `_nv060971rm` / `_nv060941rm` (device
+  constructor). `_nv060807rm` is reached only via a data relocation at `0x4dc7850`.
+- Sweeping the `GRP_CMD` command byte `0..4` against `VOLT_DEVICE` returns `0x56` for **every**
+  value, so the command byte is not the discriminator either.
+
 What is left is the PMU task stack itself: `VFE -> THERM -> VOLT -> CLK -> PMGR -> PERF`.
 `pmu_task_stack` is bookkeeping only, the `VFE_LOAD`/`THERM_LOAD` payloads are not derived, and
 the PMU init handshake (`pmu_init`/`pmu_post_init`, referenced from `kernel/pci.rs`) is never
