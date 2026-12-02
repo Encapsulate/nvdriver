@@ -163,14 +163,33 @@ sudo python3 tools/vm/run_vfio_guest.py --bdf 0000:b3:00.0 --driver rust
 ## Field Reports
 
 Independent installs on real hardware, with environment, measurements and the rough edges
-hit along the way. Reproduced verbatim from the reporting machine; host identifiers redacted.
+hit along the way. Host identifiers redacted.
 
-- **[V100-SXM2-32GB, Ubuntu 26.04, kernel 7.0.0-44](docs/FIELD-REPORT-v100-sxm2.md)** —
-  installed, boot-persistent, measured A/B against stock `580.178.04` on a 251B MoE at 256k
-  context: **decode at parity, prefill +108%** (131.6 → 268–276 tok/s). Stock left the GPU at
-  135 MHz SM and never ramped; `nvidia_rs` held 1290 MHz P0 / 1107 MHz HBM. Documents two
-  installer gaps (pinned stock modules, missing `/dev/char/195:*` udev links), the flaky
-  first start after boot, and the `power.draw` gap.
+### V100-SXM2-32GB, Ubuntu 26.04, kernel 7.0.0-44 — [full report](docs/FIELD-REPORT-v100-sxm2.md)
+
+Single card, bare metal, 251B-class MoE (`IQ3_S`, 84 GiB, ~45 GiB experts streamed),
+256k context, `--kv k8v4`, 4k-token prompt, warm cache, three runs per arm, same machine
+and flags. Stock `580.178.04` vs `nvidia_rs` with `v100_hbm_ndiv=82`:
+
+| Driver | decode tok/s | prefill tok/s | clocks during the run |
+|---|---:|---:|---|
+| stock `580.178.04` | 21.22 / 21.22 / 21.22 | 131.6 / 131.6 / 131.6 | **SM 135 MHz**, HBM 877.5 |
+| `nvidia_rs` (`ndiv=82`) | 21.93 / 22.67 / 22.50 | **266.6 / 274.0 / 275.2** | **SM 1290 MHz**, HBM 1107 |
+
+**Decode at parity, prefill +108%.** The stock numbers are byte-identical across runs, and
+that is the finding: stock leaves this workload pinned at **135 MHz SM** and never ramps,
+while `nvidia_rs` holds P0 at 1290 MHz with HBM at 1107. The gain is the clock hold, which
+is why bandwidth/clock-bound prefill doubles and expert-streaming-bound decode does not move.
+
+`v100_p0_gpc_ndiv=190` (1425 MHz) measured slightly *worse* than the `172` default here;
+GPC caps at 1290 and `204` is accepted by sysfs but ignored.
+
+The report also documents two installer gaps this install exposed (stock modules pinned by
+internal DRM refcounts with no file holders; the udev rule missing the `/dev/char/195:*`
+links NVML needs, which made `nvidia-smi` fail with *"GPU access blocked by the operating
+system"*), the flaky first start after boot (`cublasCreate` status 3, succeeds on retry),
+the mid-load clock-write hazard, `power.draw` reading `N/A`, and the refcount leak that
+makes reverting to stock need a reboot.
 
 ## Documentation & Deep Dives
 
