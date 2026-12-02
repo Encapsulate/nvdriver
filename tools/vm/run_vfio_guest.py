@@ -58,6 +58,11 @@ def ensure_vfio_bound(bdf: str) -> None:
 
     sh(f"echo vfio-pci | sudo tee /sys/bus/pci/devices/{bdf}/driver_override >/dev/null")
     sh(f"echo {bdf} | sudo tee /sys/bus/pci/drivers/vfio-pci/bind >/dev/null")
+    # A freshly bound device comes up with its BARs disabled; QEMU reads them during
+    # setup and fails with "Device or resource busy" if they are not enabled.
+    sh(f"echo 1 | sudo tee /sys/bus/pci/devices/{bdf}/enable >/dev/null")
+    # An unclaimed device sits in D3hot and the BAR mmap then fails EBUSY.
+    sh(f"echo on | sudo tee /sys/bus/pci/devices/{bdf}/power/control >/dev/null")
 
 
 def build_initramfs(guest_cmd: str, extra_modparams: str, driver: str, out_dir: Path, initramfs_path: Path) -> None:

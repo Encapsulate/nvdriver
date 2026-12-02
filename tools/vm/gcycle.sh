@@ -29,11 +29,14 @@ done
 sleep 2
 
 case "$PREV" in
-  nvidia_rs) sudo sh -c "echo $BDF > /sys/bus/pci/drivers/nvidia_rs/unbind" 2>/dev/null; sleep 1
-             sudo rmmod nvidia_rs_drm nvidia_rs_modeset_bridge nvidia_rs_uvm_bridge nvidia_rs 2>/dev/null ;;
+  nvidia_rs) # Unbind only: rmmod with the device bound leaks the BAR and the next guest
+             # fails to mmap it. Keeping the module loaded leaves the device enabled.
+             sudo sh -c "echo $BDF > /sys/bus/pci/drivers/nvidia_rs/unbind" 2>/dev/null; sleep 1 ;;
   nvidia)    sudo sh -c "echo $BDF > /sys/bus/pci/drivers/nvidia/unbind" 2>/dev/null ;;
 esac
 sudo modprobe vfio-pci 2>/dev/null
+# A freshly bound device has its BARs disabled; QEMU reads them during setup.
+echo 1 | sudo tee "/sys/bus/pci/devices/$BDF/enable" >/dev/null 2>&1
 
 NV_RS_VM_RAM_MB=${NV_RS_VM_RAM_MB:-8192} timeout "${GCYCLE_TIMEOUT:-240}" \
   python3 tools/vm/run_vfio_guest.py --bdf "$BDF" --driver rust \
