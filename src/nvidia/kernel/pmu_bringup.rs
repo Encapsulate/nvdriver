@@ -3603,6 +3603,23 @@ fn runtime_pmu_volt_init_and_scale(io: &mut PmuIo<'_, '_>, target_uv: u32) -> (b
             dev_ent.len(),
         )
         .and_then(|at| io.bar2_bytes(at, dev_ent.len(), |i| black_box(dev_ent[i])));
+    // Sweep the GRP_CMD command byte at +0x21 (class id at +0x20, size 0x28 per
+    // _nv012207rm). Notes are 0x434d_00<cmd>.
+    for (a, b) in [(0u8,0u8),(1,0),(2,0),(3,0),(0,1),(1,1),(2,1),(3,1)] {
+        let mut c = pmu_volt::build_volt_boardobjgrp_set_rpc(pmu_volt::CLASS_VOLT_DEVICE);
+        c[0x11] = a;
+        c[0x12] = b;
+        let cmd = a;
+        let st = match {
+            let transport = field!(io, transport);
+            transport.execute_with_scratch(io, pmu_fbq::Queue::Low, &mut c, pmu_volt::VOLT_DEVICE_ENTRY_BYTES)
+        } {
+            Ok(st) => st.0,
+            Err(st) => st.0,
+        };
+        io.parts.notes.note(0x434d_0000 | (u32::from(a) << 8) | u32::from(b), st);
+    }
+
     let mut dev_rpc = pmu_volt::build_volt_boardobjgrp_set_rpc(pmu_volt::CLASS_VOLT_DEVICE);
     let dev_st = match {
         let transport = field!(io, transport);

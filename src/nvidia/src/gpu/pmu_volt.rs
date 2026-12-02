@@ -305,8 +305,9 @@ pub fn build_volt_boardobjgrp_set_rpc(class_id: u8) -> [u8; RPC_SIZE_BOARDOBJGRP
     rpc[0] = 0x00;
     rpc[1] = UNIT_VOLT;
     rpc[2] = FUNC_BOARDOBJ_GRP_CMD;
+    // _nv012207rm reads the class id from +0x20 and the command byte from +0x21.
     rpc[0x10] = class_id;
-    rpc[0x11] = 0x00; // bCopyOut = false (CMD_SET)
+    rpc[0x11] = 0x00; // command byte
     rpc
 }
 
