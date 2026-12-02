@@ -34,3 +34,9 @@ __pycache__/
 /captures/*.jsonl
 /captures/*.stdout
 /captures/*.stderr
+
+# local bench scaffolding (1.2 GiB libs + 1.6 GiB model)
+testbin/
+test-model.gguf
+prompt-4k.txt
+*.orig
