@@ -8,6 +8,78 @@ I am taking applications for co-maintainer, if you have been contributing and wi
 
 ---
 
+> ## V100-SXM2 field results ([Encapsulate](https://github.com/Encapsulate/nvdriver) fork)
+>
+> Everything below was measured on one **Tesla V100-SXM2-32GB** (Supermicro SYS-6028R-T,
+> bare metal, Ubuntu 26.04, kernel `7.0.0-44-generic`, stock `580.178.04` userspace).
+> Full detail, method and caveats: **[docs/FIELD-REPORT-v100-sxm2.md](docs/FIELD-REPORT-v100-sxm2.md)**.
+> Upstream review of the reusable pieces: [PR #320](https://github.com/QuixiAI/nvdriver/pull/320).
+>
+> ### Summary, including where it does *not* win
+>
+> | Workload | `nvidia_rs` | stock `580.178.04` | Verdict |
+> |---|---|---|---|
+> | llama.cpp 4B, resident | 43.7 / 815 tok/s | 44.4 / 798 tok/s | parity |
+> | llama.cpp 4B, expert paging | 21.9–22.7 / 267–275 | 23.7 / 133–265 | parity |
+> | strata 251B MoE, 256k ctx, resident | 43.7 / 815 | 44.4 / 798 | parity |
+> | strata 251B MoE, 256k ctx, paging | 21.9–22.7 / 267–275 | 23.7 / 133–265 | parity |
+> | **Maya / DeepSeek V4.1 IQ1_M (112 GiB)** | **16.5–20.9 tok/s** | **20.8–24.5 tok/s** | **stock ahead** |
+>
+> The driver is at parity on llama.cpp and strata, and **behind on the 112 GiB expert-streaming
+> model**, where stock holds 1530 MHz against this driver's 1290 MHz cap. The HBM unlock
+> (877 → 1107 MHz) does not compensate on that workload.
+>
+> ### What the driver does bring
+>
+> - **Live clock control**, which stock cannot do at all: `v100_hbm_ndiv` and
+>   `v100_p0_gpc_ndiv` are runtime-writable sysfs (`0644`), per-BDF, no reload.
+> - **HBM unlock to 1107 MHz** (V100S spec, +26% theoretical bandwidth), worth ~5% on
+>   resident-arena workloads.
+> - **A 30-minute stability soak passed**: 94–96% utilisation, 71 °C peak (step threshold is
+>   80 °C), clocks held with no stepping, **0 corrected / 0 uncorrected ECC**, no Xid, and
+>   `tg512` at 136.05 ± 0.06 across 400 repetitions — no drift, no silent throttling.
+>
+> ### Known limits on this card
+>
+> - **SM clock is capped at 1290 MHz; stock reaches 1530.** `v100_p0_gpc_ndiv` 190/204 are
+>   inert: above 172 the divider needs `v100_p0_volt_uv`, and every `RM_PMU_UNIT_VOLT` RPC
+>   answers `NV_ERR_NOT_SUPPORTED`. Static analysis of `580.178.04` shows why — both
+>   `_nv060702rm` (`VOLT_LOAD`) and `_nv012207rm` (`BOARDOBJ_GRP_CMD`) null-test
+>   `rm+0x2120`, the VOLT device object, and bail with `0x3d` / `0x40` before any PMU
+>   traffic. That object is built by an ops-table construct chain
+>   (`_nv060807rm` → `_nv060808rm` → `_nv060704rm` → `_nv051981rm`) this driver never runs.
+>   The PMU task stack (`VFE → THERM → VOLT → CLK → PMGR → PERF`) is likewise bookkeeping
+>   only. Porting it is the only route to 1530 MHz, and on this workload it would not help.
+> - **`power.draw` reads `N/A`** and the power limit cannot be enforced usefully: with no
+>   INA3221 the governor is open-loop and walks 1290 → 862 MHz, costing ~25% on both axes.
+>   Leave `-pl` at 300.
+> - **The `nvidia-smi` process table is always empty** — `0x2080a0a7` has no handler and
+>   there is no per-open VRAM accounting. Plan filed as
+>   [issue #354](https://github.com/QuixiAI/nvdriver/issues/354).
+> - **Reverting to stock needs a reboot** (module refcount does not reach zero after a
+>   workload).
+>
+> ### Two installer bugs this install found, both fixed upstream in `627e607`
+>
+> - The udev rule published only `/dev/nvidiactl`. NVML resolves the device through
+>   `/dev/char/<major>:<minor>`, so `nvidia-smi` failed with *"GPU access blocked by the
+>   operating system"* while the node existed and pointed at the right device.
+> - `rmmod nvidia_drm` fails `in use` with **no file holders** — the refcount is internal
+>   DRM/fbdev registration — so the unload loop aborted under `set -e` and the install never
+>   ran. The fix tolerates it and unbinds the device instead.
+>
+> ### Working configuration here
+>
+> ```
+> options nvidia_rs runtime_engines=1 pci_target=* v100_hbm_ndiv=82 \
+>         v100_p0_gpc_ndiv=172 nvlink=0 enable_resizable_bar=0
+> ```
+>
+> Clocks are live-writable, but **never write them while a model is loading** — two engine
+> starts died on it here.
+
+---
+
 ## Why `nvdriver`?
 
 - **Drop-In Compatibility:** Runs unmodified `libcuda.so`, `libnvidia-ml.so`, `nvidia-smi`, `libnvidia-encode.so`, `libnvcuvid.so`, PyTorch, cuDNN, NCCL, and `llama.cpp` — plus unmodified stock `nvidia-uvm.ko` and `nvidia-modeset.ko` / `nvidia-drm.ko` via exact `CONFIG_MODVERSIONS` bridges.
