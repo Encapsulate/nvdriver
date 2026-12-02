@@ -1,5 +1,37 @@
 # nvdriver
 
+> ## Branch: `field-report/v100-sxm2-hardening` ([Encapsulate](../../) fork)
+>
+> Work done installing `nvidia_rs` on a **single Tesla V100-SXM2-32GB**, bare metal,
+> Ubuntu 26.04 / kernel `7.0.0-44`. The driver is installed and boot-persistent on that
+> host. Everything below is what this branch changes; open as [PR #178](https://github.com/QuixiAI/nvdriver/pull/178).
+>
+> **Installer fixes (real bugs, not host-specific)**
+>
+> | Change | Why |
+> |---|---|
+> | udev rule now publishes `/dev/char/195:255`, `char/195:%n`, `char/504:0`, `char/195:254` | NVML resolves the device through `/dev/char/<major>:<minor>`. With only `/dev/nvidiactl` published, `nvidia-smi` failed with *"GPU access blocked by the operating system"* while the node existed and pointed at the right device. Verified across a reboot. |
+> | unload tolerates `rmmod` failure and unbinds the device from stock instead | `rmmod nvidia_drm` fails `in use` with **no file holders** (`lsof`/`fuser` empty, vtconsole unbound) — the refcount is internal DRM/fbdev registration. Under `set -e` the unload loop aborted and the install never ran. |
+>
+> **Harness (`tools/vm/run_vfio_guest.py`)**
+>
+> Decompresses `.ko.zst` host modules into the initramfs (this kernel ships them compressed),
+> adds `NV_RS_VM_RAM_MB` / `NV_RS_VM_CPUS` and `-mem-prealloc`, attaches the model partition
+> as read-only `virtio-blk` instead of 9p (**84 GiB loads in ~90 s vs >20 min** over
+> single-threaded 9p), and gives the subprocess timeout headroom over the QEMU wall clock so
+> a timeout still powers the guest down and writes the report.
+>
+> **Result** — [full report](docs/FIELD-REPORT-v100-sxm2.md), 256k context, warm cache, 3 runs/arm:
+> decode at parity, **prefill +108%**. Stock held 135 MHz SM and never ramped; `nvidia_rs`
+> held 1290 MHz P0 / 1107 MHz HBM.
+>
+> **Known on this host:** first start after boot is flaky (`cublasCreate` status 3, succeeds
+> on retry — `Restart=on-failure` drop-in added), clock writes must not land while a model is
+> loading, `power.draw` reads `N/A` (#136), and reverting to stock needs a reboot (refcount
+> leak). Revert script: `~/.local/bin/revert-nvdriver`.
+
+---
+
 <img width="2172" height="724" alt="image" src="https://github.com/user-attachments/assets/a8c2c70c-a365-4ad2-a738-7e89e749555e" />
 
 I am taking applications for co-maintainer, if you have been contributing and wish to help maintain this project, please reach out.  eric@quixi.ai
