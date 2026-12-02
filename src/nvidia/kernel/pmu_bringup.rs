@@ -3645,6 +3645,23 @@ fn runtime_pmu_volt_init_and_scale(io: &mut PmuIo<'_, '_>, target_uv: u32) -> (b
             dev_ent.len(),
         )
         .and_then(|at| io.bar2_bytes(at, dev_ent.len(), |i| black_box(dev_ent[i])));
+    // Probe: sweep the GRP_CMD command byte. The PMU answers 0x56 to SET/LOAD while its
+    // per-class object is absent; the stock driver constructs it first via
+    // _nv060807rm -> _nv060808rm -> _nv060941rm (super-surface 0x1e4b50, verified in the
+    // binary). Notes are 0x434d_00<cmd>.
+    for cmd in 0u8..=15 {
+        let mut c = pmu_volt::build_volt_boardobjgrp_set_rpc(pmu_volt::CLASS_VOLT_DEVICE);
+        c[0x11] = cmd;
+        let st = match {
+            let transport = field!(io, transport);
+            transport.execute_with_scratch(io, pmu_fbq::Queue::Low, &mut c, pmu_volt::VOLT_DEVICE_ENTRY_BYTES)
+        } {
+            Ok(st) => st.0,
+            Err(st) => st.0,
+        };
+        io.parts.notes.note(0x434d_0000 | u32::from(cmd), st);
+    }
+
     let mut dev_rpc = pmu_volt::build_volt_boardobjgrp_set_rpc(pmu_volt::CLASS_VOLT_DEVICE);
     let dev_st = match {
         let transport = field!(io, transport);
