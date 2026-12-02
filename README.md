@@ -21,20 +21,26 @@
 > single-threaded 9p), and gives the subprocess timeout headroom over the QEMU wall clock so
 > a timeout still powers the guest down and writes the report.
 >
-> **Result** — [full report](docs/FIELD-REPORT-v100-sxm2.md). 251B-class MoE (`IQ3_S`, 84 GiB,
-> ~45 GiB experts streamed), 256k context, `--kv k8v4`, 4k-token prompt, warm cache, three
-> runs per arm, same machine and flags:
+> **Result** — [full report](docs/FIELD-REPORT-v100-sxm2.md). Full matrix, two to three runs
+> per arm, same card/model/flags:
 >
-> | Driver | decode tok/s | prefill tok/s | clocks during the run |
-> |---|---:|---:|---|
-> | stock `580.178.04` | 21.22 / 21.22 / 21.22 | 131.6 / 131.6 / 131.6 | **SM 135 MHz**, HBM 877.5 |
-> | `nvidia_rs` (`v100_hbm_ndiv=82`) | 21.93 / 22.67 / 22.50 | **266.6 / 274.0 / 275.2** | **SM 1290 MHz**, HBM 1107 |
+> | Arm | decode tok/s | prefill tok/s |
+> |---|---|---|
+> | stock, experts resident | 44.42 | 798.5 |
+> | stock, resident, SM locked 1290 | 43.59 / 42.36 | 807.5 / 798.5 |
+> | `nvidia_rs`, resident, HBM 1107 | 43.72 / 41.98 | 815.3 / 818.4 |
+> | `nvidia_rs`, resident, HBM 877 | 40.10 / 40.99 | 800.0 / 788.8 |
+> | stock, paging | 23.74 / 22.68 | 133.3 / 264.7 |
+> | stock, paging, SM locked 1290 | 22.32 / 23.12 | 268.3 / 271.7 |
+> | `nvidia_rs`, paging | 21.93 / 22.67 / 22.50 | 266.6 / 274.0 / 275.2 |
 >
-> Decode at parity, **prefill +108%**. The stock numbers are byte-identical across runs, and
-> that is the finding: stock leaves this workload pinned at **135 MHz SM** and never ramps,
-> while `nvidia_rs` holds P0 at 1290 MHz with HBM at 1107 — the gain is the clock hold, which
-> is why clock-bound prefill doubles and expert-streaming-bound decode does not move.
-> `v100_p0_gpc_ndiv=190` (1425 MHz) measured slightly *worse* than the `172` default.
+> **Paging vs resident is worth ~1.9x decode and ~3x prefill — that is the engine's memory
+> strategy, not the driver.** The driver sits inside the noise band in both strategies. The
+> only driver-side lever with a consistent sign is the HBM unlock (1107 vs 877, ~5% in the
+> resident arm). Under load stock holds **1530 MHz at 100% util** and `nvidia_rs` **1290 MHz**
+> (VOLT HS scaling unavailable; 190/204 both stay 1290) — and it still lands within noise, so
+> SM clock is not the binding constraint here. An earlier draft claimed stock "never ramps";
+> that was idle-sampled, stock ramps on demand.
 >
 > **Known on this host:** first start after boot is flaky (`cublasCreate` status 3, succeeds
 > on retry — `Restart=on-failure` drop-in added), clock writes must not land while a model is

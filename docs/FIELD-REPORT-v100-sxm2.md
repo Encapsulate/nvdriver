@@ -21,28 +21,43 @@ Host identifiers are redacted (hostname, GPU UUID, paths under `/home/<user>`).
   (`IQ3_S`, 84 GiB on NVMe, ~45 GiB of experts streamed), 256k context, `--kv k8v4`,
   `--spec 4`, 4k-token prompt, greedy-ish sampling, fixed seed.
 
-## Result: prefill doubles, decode is at parity
+## Result: the driver is within noise — the workload's memory strategy is what moves
 
-Warm cache, three runs per arm, same model, same flags, same machine:
+Two variables turned out to matter far more than the driver: whether the engine pages experts
+from disk (`--mmap-experts`) or keeps them resident, and whether the cache is warm. A first
+pass that compared only one arm against one arm credited the driver with a prefill doubling;
+the full matrix below shows that most of it was cold-cache and arm asymmetry.
 
-| Driver | decode tok/s | prefill tok/s | clocks during run |
-|---|---:|---:|---|
-| stock 580.178.04 | 21.22 / 21.22 / 21.22 | 131.6 / 131.6 / 131.6 | **SM 135 MHz**, HBM 877.5 |
-| nvdriver `v100_hbm_ndiv=82` | 21.93 / 22.67 / 22.50 | **266.6 / 274.0 / 275.2** | **SM 1290 MHz**, HBM 1107 |
+All arms: same card, model, flags, 4k-token prompt, 256k context, two or three runs each.
 
-`+7%` decode, `+108%` prefill. The stock numbers are byte-identical across runs, which is
-the interesting part: the stock driver leaves this workload at **135 MHz SM** and never
-ramps, while `nvidia_rs` holds P0 at 1290 MHz with HBM at 1107. Most of the gain is the
-clock hold, not the bandwidth, which is why prefill (bandwidth- and clock-bound) moves and
-decode (expert-streaming-bound) does not.
+| Arm | decode tok/s | prefill tok/s |
+|---|---|---|
+| stock, experts **resident** (no paging), default clocks | 44.42 | 798.5 |
+| stock, resident, SM locked 1290 | 43.59 / 42.36 | 807.5 / 798.5 |
+| `nvidia_rs`, resident, HBM 1107 | 43.72 / 41.98 | 815.3 / 818.4 |
+| `nvidia_rs`, resident, HBM stock 877 | 40.10 / 40.99 | 800.0 / 788.8 |
+| stock, **paging**, default clocks | 23.74 / 22.68 | 133.3 / 264.7 |
+| stock, paging, SM locked 1290 | 22.32 / 23.12 | 268.3 / 271.7 |
+| `nvidia_rs`, paging, HBM 1107 | 21.93 / 22.67 / 22.50 | 266.6 / 274.0 / 275.2 |
 
-`v100_p0_gpc_ndiv=190` (1425 MHz) measured slightly **worse** than the `172` default
-(1290 MHz) on this card — the higher bin needs VOLT scaling that costs more than it
-returns. GPC caps at 1290 here; `204` is accepted by sysfs and ignored.
+**Attribution**
 
-Smaller-model sanity check (Qwen3-4B Q2_K, llama-bench, 512/128) showed the same shape:
-stock 3535 pp / 249 tg vs nvdriver 4120 pp / 252 tg at 812 MHz — the prefill delta scales
-with how bandwidth-bound the workload is.
+- **Paging vs resident is worth ~1.9x decode and ~3x prefill** (43 vs 22 tok/s, 800 vs 270).
+  That is Strata's expert paging, not the driver.
+- **The driver is inside the noise band in both strategies.** No arm separates by more than
+  ~5%, and the direction flips with the run.
+- **The HBM unlock is the only driver-side lever that shows a consistent sign**: 1107 MHz
+  beats 877 MHz in the resident arm (42.8 vs 40.5 tok/s averaged), ~5%, at the edge of
+  significance. It does not rescue the paging arm, because that path is not HBM-bound.
+- **The SM clock is not the binding constraint here.** Under load the stock driver holds
+  **1530 MHz at 100% utilisation** and `nvidia_rs` holds **1290 MHz** — stock is 19% higher —
+  and still lands within noise. `v100_p0_gpc_ndiv` 190 and 204 both stay at 1290 on this card
+  (VOLT HS scaling unavailable), so 1290 is this driver's ceiling here, not a tuning choice.
+
+An earlier draft of this report claimed stock "never ramps" from 135 MHz. That reading was
+sampled at **idle**; stock ramps to 1530 the moment work arrives. The corrected statement is
+that the two drivers reach similar throughput by different means, and that the workload's
+memory strategy dominates both.
 
 ## Installation notes (what the documented path needed here)
 
@@ -86,7 +101,8 @@ without NVLink peers they are the conservative choice.
   12 GiB VRAM free. A `Restart=on-failure` / `RestartSec=15` drop-in papers over it.
 - **`power.draw` is `N/A`** and the power limit cannot be set (#136). The card enforces
   300 W on its own. Do not tune against the power reading.
-- **`nvidia-smi` process table is empty** while VRAM is demonstrably in use.
+- **`nvidia-smi` process table is empty** while VRAM is demonstrably in use, and
+  `utilization.gpu` always reads **0%** even at full load (stock reports 100%).
 - **Going back to stock needs a reboot** — the module refcount does not reach zero, so
   `rmmod` refuses after a workload has run.
 
@@ -99,6 +115,9 @@ without NVLink peers they are the conservative choice.
 - Concurrency: 4 simultaneous CUDA processes at 30.6 / 31.4 / 33.9 / 34.2 tok/s, no `0x65`,
   no back-off. (Not the target workload — single-stream is — but it did not fall over.)
 - Clean `rmmod` after a single-process run in the VFIO harness: `clean_unload: true`.
+- The heaviest paging workload on this box (DeepSeek V4.1 Flash IQ1_M, 112 GiB, 32 GB card,
+  expert streaming) loads in 60 s and serves coherently at 6.9 tok/s decode / 8.4 tok/s
+  prompt — it runs, on a driver whose SM ceiling is 19% below stock's.
 
 ## Harness changes carried in this branch
 
