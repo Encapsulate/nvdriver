@@ -2544,6 +2544,7 @@ impl gr_bringup::WhileLoaded for Start<'_, '_> {
                                 //    NDIV to 172 (1290 MHz) so all 8 silicon bins stay 100% stable.
                                 let req_gpc = effective_v100_p0_gpc_ndiv(io.registers.pci_token());
                                 let override_uv = unsafe { nv_rs_v100_p0_volt_uv() };
+                                io.parts.notes.note(0x5056_0001, override_uv);
                                 let (volt_raised, live_volt_uv) = if override_uv != 0 {
                                     let req_volt_uv = pmu_volt::clamp_safe_volt_uv(override_uv);
                                     runtime_pmu_volt_init_and_scale(&mut io, req_volt_uv)
@@ -3523,6 +3524,23 @@ fn runtime_pmu_volt_init_and_scale(io: &mut PmuIo<'_, '_>, target_uv: u32) -> (b
     let saved_budget = *field!(io, budget);
     *field!(io, budget) = None;
 
+    // 0a) Unit presence probe: a bare func-3 RPC to each unit id. NV_ERR_NOT_SUPPORTED
+    //     (0x56) means the unit is absent from this PMU firmware; anything else means it
+    //     exists and is complaining about the payload. Notes are 0x5052_00<unit>.
+    for unit in 0x00u8..=0x20 {
+        let mut probe = [0u8; 0x14];
+        probe[1] = unit;
+        probe[2] = 0x03;
+        let st = match {
+            let transport = field!(io, transport);
+            transport.execute(io, &mut probe)
+        } {
+            Ok(st) => st.0,
+            Err(st) => st.0,
+        };
+        io.parts.notes.note(0x5052_0000 | u32::from(unit), st);
+    }
+
     // 0) Prerequisite units. Stock's task stack is VFE -> THERM -> VOLT -> CLK -> PMGR ->
     //    PERF; without VFE/THERM the PMU answers NV_ERR_NOT_SUPPORTED (0x56) to every VOLT
     //    RPC. Load them first and note each status (0x5646_00<unit>).
@@ -3552,15 +3570,19 @@ fn runtime_pmu_volt_init_and_scale(io: &mut PmuIo<'_, '_>, target_uv: u32) -> (b
     pmu_volt::write_volt_device_grp_hdr(&mut dev_hdr, 0x01);
     let mut dev_ent = [0u8; pmu_volt::VOLT_DEVICE_ENTRY_BYTES];
     pmu_volt::write_volt_device_pwm_entry(&mut dev_ent, raw_period, 300_000, 1_000_000);
-    let _ = io
+    let w_dev = io
         .surface_at(pmu_volt::SS_OFF_VOLT_DEVICE_SET, dev_hdr.len())
-        .and_then(|at| io.bar2_bytes(at, dev_hdr.len(), |i| black_box(dev_hdr[i])));
-    let _ = io
+        .and_then(|at| io.bar2_bytes(at, dev_hdr.len(), |i| black_box(dev_hdr[i])))
+        .map(|_| 0u32).unwrap_or(1);
+    io.parts.notes.note(0x5353_0001, w_dev);
+    let w_dev_e = io
         .surface_at(
             pmu_volt::SS_OFF_VOLT_DEVICE_SET + pmu_volt::VOLT_DEVICE_HDR_BYTES as u32,
             dev_ent.len(),
         )
-        .and_then(|at| io.bar2_bytes(at, dev_ent.len(), |i| black_box(dev_ent[i])));
+        .and_then(|at| io.bar2_bytes(at, dev_ent.len(), |i| black_box(dev_ent[i])))
+        .map(|_| 0u32).unwrap_or(1);
+    io.parts.notes.note(0x5353_0002, w_dev_e);
     let mut dev_rpc = pmu_volt::build_volt_boardobjgrp_set_rpc(pmu_volt::CLASS_VOLT_DEVICE);
     let dev_st = match {
         let transport = field!(io, transport);
@@ -3629,14 +3651,28 @@ fn runtime_pmu_volt_init_and_scale(io: &mut PmuIo<'_, '_>, target_uv: u32) -> (b
         Err(st) => 0x80 | (st.0 & 0x7f),
     };
 
-    let mut load_rpc = pmu_volt::build_volt_load_rpc();
-    let load_st = match {
-        let transport = field!(io, transport);
-        transport.execute(io, &mut load_rpc)
-    } {
-        Ok(st) => st.0 & 0x7f,
-        Err(st) => 0x80 | (st.0 & 0x7f),
-    };
+    // The PMU can answer NOT_SUPPORTED to the first VOLT_LOAD right after the
+    // super-surface writes; give it a few settled retries before concluding the
+    // unit is unavailable.
+    let mut load_st = 0u32;
+    for attempt in 0..3u32 {
+        // PMGR_LOAD carries a u32 patch_mask at 0x10 (0x14 bytes); try the same shape
+        // for VOLT_LOAD in case this firmware rejects the bare 0x10 form.
+        let mut load_rpc = [0u8; 0x14];
+        load_rpc[1] = pmu_volt::UNIT_VOLT;
+        load_rpc[2] = pmu_volt::FUNC_VOLT_LOAD;
+        load_st = match {
+            let transport = field!(io, transport);
+            transport.execute(io, &mut load_rpc)
+        } {
+            Ok(st) => st.0 & 0x7f,
+            Err(st) => 0x80 | (st.0 & 0x7f),
+        };
+        if load_st == 0 {
+            break;
+        }
+        unsafe { nv_rs_os_busy_us(2_000 * (attempt + 1)) };
+    }
     let diag_load_st = if dev_st != 0 || rail_st != 0 || pol_st != 0 {
         (dev_st & 0xff)
             | ((rail_st & 0xff) << 8)

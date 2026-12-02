@@ -95,9 +95,31 @@ Narrowing done so far:
 - **The PMU init handshake never runs on this path.** `pmu_init`/`pmu_post_init` exist and
   are referenced from `kernel/pci.rs`, but `pmu_bringup.rs` never invokes them.
 
-Next step is to derive the `VFE_LOAD` / `THERM_LOAD` payloads from `580.178.04` and drive the
-stack in order before VOLT, or to run the PMU init handshake first. Until then 1290 MHz is the
-honest ceiling here, 19% below the 1530 MHz stock reaches.
+Further narrowing (all instrumented, all negative):
+
+- **The super-surface writes succeed.** The three `BOARDOBJGRP` uploads return 0 (`5353_0001/2`
+  notes) — the payloads land where intended, so it is not a write or offset failure.
+- **The override reaches the driver** (`5056_0001 = 0x000e7ef0` = 950000 uV) and is clamped
+  correctly, so the parameter path is fine.
+- **Retries do not help.** Three attempts with 2–6 ms settling still answer `0x56`.
+- **Payload shape is not it either.** `PMGR_LOAD` carries a `patch_mask` u32 at `0x10` and
+  succeeds; sending `VOLT_LOAD` in the same `0x14` form instead of the documented bare `0x10`
+  still answers `0x56`.
+- **`0x56` means "bad request", not "absent unit".** A bare func-3 RPC to *every* unit id
+  `0x00..=0x20` returns `0x56` — including `PMGR` (`0x18`), which works fine with a real
+  payload. So unit presence cannot be read from that probe.
+
+What is left is the PMU task stack itself: `VFE -> THERM -> VOLT -> CLK -> PMGR -> PERF`.
+`pmu_task_stack` is bookkeeping only, the `VFE_LOAD`/`THERM_LOAD` payloads are not derived, and
+the PMU init handshake (`pmu_init`/`pmu_post_init`, referenced from `kernel/pci.rs`) is never
+invoked from the bring-up path. Until the stack is driven in order, 1290 MHz is the honest
+ceiling here — 19% below the 1530 MHz stock reaches.
+
+Iteration note: `tools/vm/gcycle.sh` runs one VFIO guest cycle so this work does not need a
+host reboot per attempt, but it only works with `nvidia_rs` unloaded on the host. `rmmod`
+with the device still bound leaks the BAR and the next guest dies with `Failed to mmap BAR 0:
+Device or resource busy`; the wrapper unbinds first. `nvidia_rs_drm` stays pinned by DRM
+registration, so a guest cycle after the driver has served a workload still needs a reboot.
 
 ## Installation notes (what the documented path needed here)
 
