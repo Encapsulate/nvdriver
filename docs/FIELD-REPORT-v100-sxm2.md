@@ -59,6 +59,46 @@ sampled at **idle**; stock ramps to 1530 the moment work arrives. The corrected 
 that the two drivers reach similar throughput by different means, and that the workload's
 memory strategy dominates both.
 
+## The 1290 MHz cap: `VOLT_LOAD` returns `NV_ERR_NOT_SUPPORTED`
+
+`v100_p0_gpc_ndiv=190/204` are inert here. The divider is only honoured above 172 when
+`v100_p0_volt_uv` is set, which routes through `runtime_pmu_volt_init_and_scale`; the cap
+`target_gpc = if req_gpc > 172 && !volt_raised { 172 }` then holds 1290 MHz. That is the
+conservative branch: above 1290 the silicon needs 950–1015 mV, which is what the VOLT unit
+exists to request.
+
+`v100_p0_volt_uv` is `0444` (load-time only), so this was tested with the override in
+`/etc/modprobe.d` and a reboot. Observed:
+
+```
+nvidia_rs: GV100 PMU VOLT gpu=0x00008100 load=0xd6d6d6d6 get=0x56 set=0xffff
+           uv=830000->950000 vid0_pwm1=0x00000043->0x00000043
+nvidia_rs: GV100 PMU PMGR gpu=0x00008100 load=0x0 poll=0xdead ch0=0 mW ch7=0 mW
+```
+
+`0x56` is `NV_ERR_NOT_SUPPORTED`, and it comes back for **all four** VOLT RPCs — including
+the read-only `VOLT_RAIL_GET_VOLTAGE` — so it is the unit, not the payload. `set_st` stays
+`0xffff` because the stepping loop never runs.
+
+Narrowing done so far:
+
+- **The transport is fine**: `PMGR_LOAD` on the same path returns `0x0`, and `nvidia-smi -pl`
+  reaches `RM_CONTROL 0x2080a613` (which also answers `0x56`).
+- **Framing is not the difference**: `build_volt_load_rpc` and `build_pmgr_load_rpc` emit the
+  same header (`[0]=0, [1]=unit, [2]=func`); the PMGR builder adds a `patch_mask` u32 at
+  `0x10` and the VOLT RPC is bare per its `_nv060702rm` `rpc_size = 0x10`.
+- **Prerequisites are missing.** Stock's task stack is `VFE -> THERM -> VOLT -> CLK -> PMGR
+  -> PERF`. `pmu_task_stack` exists but is bookkeeping only — bring-up constructs it and
+  marks `Vfe` loaded without sending anything. Sending bare `VFE_LOAD` (`0x09/0x03`) and
+  `THERM_LOAD` (`0x0d/0x02`) before VOLT (added on this branch, noted as `5646_00<unit>`)
+  returns `0x56` for both as well, so those loads need their own BOARDOBJGRP payloads.
+- **The PMU init handshake never runs on this path.** `pmu_init`/`pmu_post_init` exist and
+  are referenced from `kernel/pci.rs`, but `pmu_bringup.rs` never invokes them.
+
+Next step is to derive the `VFE_LOAD` / `THERM_LOAD` payloads from `580.178.04` and drive the
+stack in order before VOLT, or to run the PMU init handshake first. Until then 1290 MHz is the
+honest ceiling here, 19% below the 1530 MHz stock reaches.
+
 ## Installation notes (what the documented path needed here)
 
 `install.sh` could not complete as shipped, for two reasons:

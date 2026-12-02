@@ -3523,6 +3523,23 @@ fn runtime_pmu_volt_init_and_scale(io: &mut PmuIo<'_, '_>, target_uv: u32) -> (b
     let saved_budget = *field!(io, budget);
     *field!(io, budget) = None;
 
+    // 0) Prerequisite units. Stock's task stack is VFE -> THERM -> VOLT -> CLK -> PMGR ->
+    //    PERF; without VFE/THERM the PMU answers NV_ERR_NOT_SUPPORTED (0x56) to every VOLT
+    //    RPC. Load them first and note each status (0x5646_00<unit>).
+    for (unit, func) in [(0x09u8, 0x03u8), (0x0d, 0x02)] {
+        let mut pre = [0u8; 0x10];
+        pre[1] = unit;
+        pre[2] = func;
+        let st = match {
+            let transport = field!(io, transport);
+            transport.execute(io, &mut pre)
+        } {
+            Ok(st) => st.0,
+            Err(st) => st.0,
+        };
+        io.parts.notes.note(0x5646_0000 | u32::from(unit), st);
+    }
+
     // 1) Upload VOLT_DEVICE[0] (PWM VID0), VOLT_RAIL[0] (LOGIC), and VOLT_POLICY[0] (SINGLE_RAIL)
     //    BOARDOBJGRP headers + entry[0] structs to their exact 580.178.04 GV100 super-surface
     //    offsets (`_nv060941rm`, `_nv060968rm`, `_nv060945rm`) and issue `VOLT_LOAD` (`_nv060702rm`).

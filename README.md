@@ -42,6 +42,13 @@
 > SM clock is not the binding constraint here. An earlier draft claimed stock "never ramps";
 > that was idle-sampled, stock ramps on demand.
 >
+> **SM clock is capped at 1290 MHz here** (stock reaches 1530). `v100_p0_gpc_ndiv` 190/204
+> are inert: above 172 the divider needs `v100_p0_volt_uv`, and every VOLT RPC answers
+> `NV_ERR_NOT_SUPPORTED` (`0x56`) — including the read-only rail query — because the PMU
+> task stack (`VFE -> THERM -> VOLT -> ...`) is never executed. `PMGR_LOAD` on the same path
+> returns `0x0`, so the transport is fine and this is a missing-prerequisite problem, not a
+> payload one. Details and the narrowing steps are in the report.
+>
 > **Known on this host:** first start after boot is flaky (`cublasCreate` status 3, succeeds
 > on retry — `Restart=on-failure` drop-in added), clock writes must not land while a model is
 > loading, `power.draw` reads `N/A` (#136), and reverting to stock needs a reboot (refcount
