@@ -131,12 +131,6 @@ the PMU init handshake (`pmu_init`/`pmu_post_init`, referenced from `kernel/pci.
 invoked from the bring-up path. Until the stack is driven in order, 1290 MHz is the honest
 ceiling here — 19% below the 1530 MHz stock reaches.
 
-Iteration note: `tools/vm/gcycle.sh` runs one VFIO guest cycle so this work does not need a
-host reboot per attempt, but it only works with `nvidia_rs` unloaded on the host. `rmmod`
-with the device still bound leaks the BAR and the next guest dies with `Failed to mmap BAR 0:
-Device or resource busy`; the wrapper unbinds first. `nvidia_rs_drm` stays pinned by DRM
-registration, so a guest cycle after the driver has served a workload still needs a reboot.
-
 ## Installation notes (what the documented path needed here)
 
 `install.sh` could not complete as shipped, for two reasons:
@@ -179,8 +173,9 @@ without NVLink peers they are the conservative choice.
   12 GiB VRAM free. A `Restart=on-failure` / `RestartSec=15` drop-in papers over it.
 - **`power.draw` is `N/A`** and the power limit cannot be set (#136). The card enforces
   300 W on its own. Do not tune against the power reading.
-- **`nvidia-smi` process table is empty** while VRAM is demonstrably in use, and
-  `utilization.gpu` always reads **0%** even at full load (stock reports 100%).
+- **`nvidia-smi` process table is empty** while VRAM is demonstrably in use. (An earlier
+  draft also claimed `utilization.gpu` was stuck at 0%; that was sampled during model load
+  and is wrong — it tracks load correctly, see the soak below.)
 - **Going back to stock needs a reboot** — the module refcount does not reach zero, so
   `rmmod` refuses after a workload has run.
 
@@ -199,19 +194,21 @@ without NVLink peers they are the conservative choice.
 
 ## Harness changes carried in this branch
 
-`tools/vm/run_vfio_guest.py` gained, for large-model work in the guest:
+`tools/vm/run_vfio_guest.py` gained two opt-in options for large-model work in the guest,
+both off by default so the stock parity-suite guest is unchanged on any host:
 
-- zstd-compressed host modules (`.ko.zst`) are decompressed into the initramfs — this
-  kernel ships them compressed and the runner only looked for `.ko`;
-- `NV_RS_VM_RAM_MB` / `NV_RS_VM_CPUS` overrides, `-mem-prealloc`;
-- a read-only raw `virtio-blk` passthrough of the model partition instead of 9p. 9p is
-  single-threaded: an 84 GiB model took **>20 min** to load over 9p and ~90 s over
-  `virtio-blk` with `cache=writeback`. `cache=none` (O_DIRECT) is ~10% slower again.
-- the subprocess timeout exceeds the QEMU wall clock, so a timeout still lets the guest
-  power down and the report get written.
+- `--home-mount PATH` shares a host directory read-only over 9p at the same path.
+- `--extra-blk DEV[:MOUNTPOINT]` attaches a raw block device read-only as `virtio-blk` and
+  mounts it in the guest (default mountpoints `/mnt/extra0`, `/mnt/extra1`, …). The guest
+  loads `virtio_blk` and its dependencies first, staged into the initramfs only when a disk
+  is attached.
 
-Guest results were consistently ~14% slower on decode than bare metal; prefill still beat
-bare-metal stock by 26%. If the guest is only a safety harness, that is the price.
+Plus `NV_RS_VM_RAM_MB` to override the guest RAM size, which the 4 GiB default cannot cover
+for a 45 GiB expert set.
+
+The reason the block path exists: 9p is single-threaded, and an 84 GiB model took **>20 min**
+to load over it versus ~90 s over `virtio-blk` with `cache=writeback`; `cache=none`
+(O_DIRECT) is ~10% slower again.
 
 ## Reproduction
 
